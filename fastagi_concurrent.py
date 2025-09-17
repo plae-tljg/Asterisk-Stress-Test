@@ -12,10 +12,10 @@ from datetime import datetime
 
 # 导入自定义模块
 from src.db.database import get_connection_pool, close_connection_pool, execute_db_operation
-from src.db.audio_debug import (create_audio_debug_table, record_audio_play_debug, update_call_end_debug, get_audio_debug_stats,get_recent_audio_play_details)
+from src.db.audio_debug import (create_audio_debug_table, record_audio_play_debug, update_call_end_debug)
 from src.db.db_operations import (record_call_info_db, get_total_audio_count_db, get_next_audio_file_db)
 from src.utils.call_tracker import CallTracker, ConnectionStats
-from src.utils.config import get_audio_config, get_logging_config, get_improved_logging_config
+from src.utils.config import get_audio_config, get_logging_config, get_improved_logging_config, get_agi_config, NUM_SOCKET_LISTEN, MAX_WORKERS_AGI
 from src.utils.logging_manager import initialize_logging_manager, cleanup_logging_manager
 
 # 配置日志
@@ -39,11 +39,19 @@ logging_manager = initialize_logging_manager(improved_logging_config['log_direct
 
 # 呼叫跟踪和连接统计类已移动到 lib/call_tracker.py 模块
 
-MAX_WORKERS = 1200   # change here
+MAX_WORKERS = MAX_WORKERS_AGI   # change here
 
 # 全局统计对象
 stats = ConnectionStats()
 call_tracker = CallTracker()
+
+# 获取AGI配置
+agi_config = get_agi_config()
+
+def agi_verbose_if_enabled(agi, message):
+    """根据配置决定是否向Asterisk控制台输出verbose信息"""
+    if agi_config.get('enable_verbose', False):
+        agi.verbose(message)
 
 def handle_call(agi, conn, addr):
     """处理单个来电"""
@@ -68,14 +76,26 @@ def handle_call(agi, conn, addr):
             if match:
                 callerid_num = match.group(1)
     
+    # 处理新的唯一呼叫者ID格式 (例如: 1102-001, 1102-002)
+    original_callerid_num = callerid_num
+    if '-' in callerid_num and callerid_num.count('-') == 1:
+        # 如果呼叫者ID包含连字符，提取基础分机号用于数据库记录
+        base_ext = callerid_num.split('-')[0]
+        # 保持原始呼叫者ID用于日志显示
+        display_callerid = callerid_num
+    else:
+        base_ext = callerid_num
+        display_callerid = callerid_num
+    
     # 创建呼叫信息
     caller_info = {
         'channel': channel,
         'unique_id': unique_id,
-        'callerid_num': callerid_num,
+        'callerid_num': display_callerid,  # 使用显示用的呼叫者ID
         'callerid_name': callerid_name,
         'context': context,
-        'extension': extension
+        'extension': extension,
+        'base_ext': base_ext  # 基础分机号用于数据库记录
     }
     
     # 创建个体日志记录器
@@ -85,11 +105,11 @@ def handle_call(agi, conn, addr):
     individual_logger.log_event("调试信息", f"原始AGI环境变量 - callerid: {getattr(agi, 'env', {}).get('agi_callerid', 'N/A')}, "
                                         f"calleridname: {getattr(agi, 'env', {}).get('agi_calleridname', 'N/A')}, "
                                         f"channel: {channel}")
-    individual_logger.log_event("调试信息", f"处理后的callerid_num: {callerid_num}")
+    individual_logger.log_event("调试信息", f"处理后的callerid_num: {display_callerid}, 基础分机号: {base_ext}")
     
     # 同时记录到传统日志
     logger.info(f"[{channel}] 调试信息 - 原始callerid: {getattr(agi, 'env', {}).get('agi_callerid', 'N/A')}, "
-                f"处理后callerid_num: {callerid_num}")
+                f"处理后callerid_num: {display_callerid}, 基础分机号: {base_ext}")
     
     # 开始跟踪这个呼叫
     call_tracker.start_call(channel, caller_info, addr)
@@ -98,12 +118,12 @@ def handle_call(agi, conn, addr):
         stats.connection_started()
         call_tracker.log_event(channel, "连接开始", f"来自 {addr} 的连接已建立")
         individual_logger.log_event("连接开始", f"来自 {addr} 的连接已建立", addr=addr)
-        agi.verbose("开始处理来电...")
+        agi_verbose_if_enabled(agi, "开始处理来电...")
         
         # 首先更新数据库记录呼叫状态（使用临时连接）
         call_tracker.log_event(channel, "数据库记录", "开始记录呼叫信息到数据库")
         individual_logger.log_event("数据库记录", "开始记录呼叫信息到数据库")
-        agi.verbose("记录呼叫信息到数据库...")
+        agi_verbose_if_enabled(agi, "记录呼叫信息到数据库...")
         
         # 获取剩余的AGI环境信息
         priority = getattr(agi, 'env', {}).get('agi_priority', '1')
@@ -113,18 +133,18 @@ def handle_call(agi, conn, addr):
         # 记录呼叫信息到数据库（使用临时连接）
         call_record_status = execute_db_operation(
             record_call_info_db,
-            channel, unique_id, callerid_num, callerid_name,
+            channel, unique_id, display_callerid, callerid_name,
             context, extension, priority, request, agi_args
         )
         
         if call_record_status:
             call_tracker.log_event(channel, "数据库记录", "呼叫信息记录成功")
             individual_logger.log_event("数据库记录", "呼叫信息记录成功")
-            agi.verbose("呼叫信息记录成功")
+            agi_verbose_if_enabled(agi, "呼叫信息记录成功")
         else:
             call_tracker.log_error(channel, "数据库记录", "呼叫信息记录失败，但继续处理")
             individual_logger.log_error("数据库记录", "呼叫信息记录失败，但继续处理")
-            agi.verbose("呼叫信息记录失败，但继续处理")
+            agi_verbose_if_enabled(agi, "呼叫信息记录失败，但继续处理")
         
         # 获取音频配置
         audio_config = get_audio_config()
@@ -135,7 +155,7 @@ def handle_call(agi, conn, addr):
         individual_logger.log_event("音频查询", f"数据库中共有 {total_files} 个音频文件", total_files=total_files)
         
         if total_files == 0:
-            agi.verbose("数据库中没有音频文件")
+            agi_verbose_if_enabled(agi, "数据库中没有音频文件")
             call_tracker.log_error(channel, "音频文件", "数据库中没有音频文件")
             individual_logger.log_error("音频文件", "数据库中没有音频文件")
             stats.connection_completed()
@@ -148,7 +168,7 @@ def handle_call(agi, conn, addr):
         for round_num in range(5):
             call_tracker.log_event(channel, "播放轮次", f"开始第 {round_num + 1} 轮播放")
             individual_logger.log_event("播放轮次", f"开始第 {round_num + 1} 轮播放", round=round_num + 1)
-            agi.verbose(f"第 {round_num + 1} 轮播放开始...")
+            agi_verbose_if_enabled(agi, f"第 {round_num + 1} 轮播放开始...")
             
             # 从数据库获取音频文件（使用临时连接）
             audio_file = execute_db_operation(get_next_audio_file_db, round_num % total_files)
@@ -160,56 +180,60 @@ def handle_call(agi, conn, addr):
                 call_tracker.log_event(channel, "音频准备", f"准备播放音频文件: {audio_file} (使用名称: {audio_name})")
                 individual_logger.log_event("音频准备", f"准备播放音频文件: {audio_file} (使用名称: {audio_name})", 
                                            audio_file=audio_file, audio_name=audio_name, round=round_num + 1)
-                agi.verbose(f"播放音频文件: {audio_name}")
+                agi_verbose_if_enabled(agi, f"播放音频文件: {audio_name}")
                 
                 # 播放音频文件
                 audio_play_start_time = datetime.now()
                 try:
-                    agi.stream_file(audio_name)
+                    result = agi.stream_file(audio_name)
                     call_tracker.log_audio_play(channel, audio_name, success=True)
                     individual_logger.log_audio_play(audio_name, success=True, round=round_num + 1)
-                    agi.verbose(f"完成播放: {audio_name}")
+                    agi_verbose_if_enabled(agi, f"完成播放: {audio_name}")
                     
                     # 记录音频播放调试信息（成功）
                     execute_db_operation(
                         record_audio_play_debug,
-                        channel, unique_id, callerid_num, callerid_name,
+                        channel, unique_id, display_callerid, callerid_name,
                         round_num + 1, audio_file, success=True, error=None, play_time=audio_play_start_time
                     )
                     
                 except Exception as play_error:
                     call_tracker.log_audio_play(channel, audio_name, success=False, error=str(play_error))
                     individual_logger.log_audio_play(audio_name, success=False, error=str(play_error), round=round_num + 1)
-                    agi.verbose(f"播放失败: {audio_name}")
+                    agi_verbose_if_enabled(agi, f"播放失败: {audio_name}")
                     
                     # 记录音频播放调试信息（失败）
                     execute_db_operation(
                         record_audio_play_debug,
-                        channel, unique_id, callerid_num, callerid_name,
+                        channel, unique_id, display_callerid, callerid_name,
                         round_num + 1, audio_file, success=False, error=str(play_error), play_time=audio_play_start_time
                     )
             else:
                 call_tracker.log_error(channel, "音频获取", f"第 {round_num + 1} 轮：无法获取音频文件")
                 individual_logger.log_error("音频获取", f"第 {round_num + 1} 轮：无法获取音频文件", round=round_num + 1)
-                agi.verbose(f"第 {round_num + 1} 轮：无法获取音频文件")
+                agi_verbose_if_enabled(agi, f"第 {round_num + 1} 轮：无法获取音频文件")
             
             # 在每次播放后等待2秒（除了最后一次）
             if round_num < 2:  # 不是最后一轮
                 call_tracker.log_event(channel, "等待", "等待2秒后播放下一轮...")
                 individual_logger.log_event("等待", "等待2秒后播放下一轮...", round=round_num + 1)
-                agi.verbose("等待2秒后播放下一轮...")
+                agi_verbose_if_enabled(agi, "等待2秒后播放下一轮...")
                 # time.sleep(2) # sleep for maintaining time
         
         call_tracker.log_event(channel, "播放完成", "所有音频文件播放完成")
         individual_logger.log_event("播放完成", "所有音频文件播放完成")
-        agi.verbose("所有音频文件播放完成")
+        agi_verbose_if_enabled(agi, "所有音频文件播放完成")
         
         # 更新呼叫结束调试信息
         call_end_time = datetime.now()
         call_info = call_tracker.get_call_summary(channel)
+        total_duration = 0  # 初始化总持续时间
+        
         if call_info and 'start_time' in call_info:
             try:
-                total_duration = int((call_end_time - call_info['start_time']).total_seconds())
+                # 计算总持续时间，支持小数
+                duration_seconds = (call_end_time - call_info['start_time']).total_seconds()
+                total_duration = round(duration_seconds, 2)  # 保留2位小数
                 execute_db_operation(
                     update_call_end_debug,
                     channel, unique_id, call_end_time, total_duration
@@ -228,7 +252,7 @@ def handle_call(agi, conn, addr):
     except Exception as e:
         call_tracker.log_error(channel, "处理错误", f"处理来电时发生错误: {e}")
         individual_logger.log_error("处理错误", f"处理来电时发生错误: {e}", error=str(e))
-        agi.verbose(f"处理来电时发生错误: {e}")
+        agi_verbose_if_enabled(agi, f"处理来电时发生错误: {e}")
         
         agi.hangup()
         stats.connection_failed()
@@ -245,83 +269,7 @@ def handle_call(agi, conn, addr):
             return
         except:
             pass
-
-def print_stats():
-    """打印服务器统计信息"""
-    while True:
-        time.sleep(30)  # 每30秒打印一次统计
-        current_stats = stats.get_stats()
-        call_stats = call_tracker.get_call_statistics()
-        active_calls = call_tracker.get_all_active_calls()
-        
-        # 使用传统日志记录器
-        logger.info(f"服务器统计 - 总连接: {current_stats['total']}, "
-                   f"活跃: {current_stats['active']}, "
-                   f"完成: {current_stats['completed']}, "
-                   f"失败: {current_stats['failed']}, "
-                   f"运行时间: {current_stats['uptime']:.1f}秒")
-        
-        logger.info(f"呼叫统计 - 总呼叫: {call_stats['total_calls']}, "
-                   f"完成: {call_stats['completed_calls']}, "
-                   f"失败: {call_stats['failed_calls']}, "
-                   f"当前活跃: {call_stats['active_calls']}, "
-                   f"成功率: {call_stats['success_rate']:.1f}%")
-        
-        # 使用新的日志管理器记录会话统计
-        if logging_manager:
-            logging_manager.log_main_event('info', f"服务器统计 - 总连接: {current_stats['total']}, "
-                                                   f"活跃: {current_stats['active']}, "
-                                                   f"完成: {current_stats['completed']}, "
-                                                   f"失败: {current_stats['failed']}, "
-                                                   f"运行时间: {current_stats['uptime']:.1f}秒")
-            
-            logging_manager.log_main_event('info', f"呼叫统计 - 总呼叫: {call_stats['total_calls']}, "
-                                                   f"完成: {call_stats['completed_calls']}, "
-                                                   f"失败: {call_stats['failed_calls']}, "
-                                                   f"当前活跃: {call_stats['active_calls']}, "
-                                                   f"成功率: {call_stats['success_rate']:.1f}%")
-        
-        # 显示当前活跃的呼叫
-        if active_calls:
-            logger.info("当前活跃呼叫:")
-            for channel_id, call_info in active_calls.items():
-                duration = (datetime.now() - call_info['start_time']).total_seconds()
-                logger.info(f"  - 通道: {channel_id}, 呼叫者: {call_info['caller_num']} ({call_info['caller_name']}), "
-                           f"持续时间: {duration:.1f}秒, 已播放音频: {len(call_info['audio_files_played'])}个")
-        
-        # 显示数据库连接池状态
-        try:
-            pool = get_connection_pool()
-            logger.info(f"数据库连接池状态 - 最小连接: {pool.minconn}, 最大连接: {pool.maxconn}")
-        except Exception as e:
-            logger.warning(f"无法获取连接池状态: {e}")
-        
-        # 显示音频播放调试统计
-        try:
-            debug_stats = execute_db_operation(get_audio_debug_stats)
-            if debug_stats:
-                logger.info(f"音频播放调试统计 - 总呼叫: {debug_stats['total_calls']}, "
-                           f"音频1播放: {debug_stats['audio1_played']}, "
-                           f"音频2播放: {debug_stats['audio2_played']}, "
-                           f"音频3播放: {debug_stats['audio3_played']}, "
-                           f"全部播放完成: {debug_stats['all_audio_played']}")
-                
-                # 显示最近5个呼叫的详细时间信息
-                recent_details = execute_db_operation(get_recent_audio_play_details, 5)
-                if recent_details:
-                    logger.info("最近5个呼叫的音频播放时间:")
-                    for detail in recent_details:
-                        logger.info(f"  通道: {detail['channel_id']}, 呼叫者: {detail['caller_name']}")
-                        if detail['audio1_play_time']:
-                            logger.info(f"    音频1: {detail['audio1_file']} - {detail['audio1_play_time']} (成功: {detail['audio1_success']})")
-                        if detail['audio2_play_time']:
-                            logger.info(f"    音频2: {detail['audio2_file']} - {detail['audio2_play_time']} (成功: {detail['audio2_success']})")
-                        if detail['audio3_play_time']:
-                            logger.info(f"    音频3: {detail['audio3_file']} - {detail['audio3_play_time']} (成功: {detail['audio3_success']})")
-                        logger.info(f"    总时长: {detail['total_duration']}秒")
-                        
-        except Exception as e:
-            logger.warning(f"无法获取音频调试统计: {e}")
+    
 
 def signal_handler(signum, frame):
     """信号处理器，用于优雅关闭"""
@@ -365,15 +313,11 @@ def main():
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server_socket.bind(('0.0.0.0', 4573))  # 监听所有接口，端口4573
-    server_socket.listen(200)  # 增加监听队列大小
+    server_socket.listen(NUM_SOCKET_LISTEN)  # 增加监听队列大小
     
     logger.info("高并发FastAGI服务器正在监听端口4573...")
     print("高并发FastAGI服务器正在监听端口4573...")
     print("支持160+并发连接")
-    
-    # 启动统计线程
-    stats_thread = threading.Thread(target=print_stats, daemon=True)
-    stats_thread.start()
     
     # 创建线程池，支持160+并发连接
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:

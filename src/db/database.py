@@ -32,11 +32,9 @@ def get_connection_pool():
                 try:
                     logger.info("创建数据库连接池...")
                     _connection_pool = psycopg2.pool.ThreadedConnectionPool(
-                        minconn=20,     # 最小连接数（增加以支持高并发）
-                        maxconn=200,    # 最大连接数（支持150+并发调用）
                         **DB_CONFIG
                     )
-                    logger.info(f"数据库连接池创建成功: 最小连接数={20}, 最大连接数={100}")
+                    logger.info(f"数据库连接池创建成功: 最小连接数={DB_CONFIG['minconn']}, 最大连接数={DB_CONFIG['maxconn']}")
                 except Exception as e:
                     logger.error(f"创建数据库连接池失败: {e}")
                     raise

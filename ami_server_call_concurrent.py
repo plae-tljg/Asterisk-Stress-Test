@@ -1,154 +1,226 @@
-import asyncio, time, argparse, sys
-from concurrent.futures import ThreadPoolExecutor
-from src.utils.config import (DEFAULT_NUM_CONCURRENT_CALLS, DEFAULT_CALL_FROM_START_EXT, DEFAULT_CALL_TO_EXT, 
-                             DEFAULT_MAX_WORKERS, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY, ASTERISK_SERVER_IP, ASTERISK_SERVER_PORT)
-from src.ami.single_call import make_single_call_sync
+import threading
+import time
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from asterisk.ami import AMIClient, SimpleAction
+import queue
+import logging
 
-async def stress_test_asterisk(
-    num_concurrent_calls=DEFAULT_NUM_CONCURRENT_CALLS,
-    call_from_start_ext=DEFAULT_CALL_FROM_START_EXT,
-    call_to_ext=DEFAULT_CALL_TO_EXT,
-    max_workers=DEFAULT_MAX_WORKERS,
-    max_retries=DEFAULT_MAX_RETRIES,
-    retry_delay=DEFAULT_RETRY_DELAY,
-    server_ip=ASTERISK_SERVER_IP,
-    server_port=ASTERISK_SERVER_PORT
-):
-    """使用线程池实现真正的并发呼叫"""
-    print(f"准备发起 {num_concurrent_calls} 个并发呼叫...")
-    print(f"Asterisk服务器: {server_ip}:{server_port}")
-    print(f"使用分机范围: {call_from_start_ext} 到 {call_from_start_ext + num_concurrent_calls - 1}")
-    print(f"目标分机: {call_to_ext}")
-    print(f"线程池最大工作线程数: {max_workers}")
-    print(f"最大重试次数: {max_retries}")
-    print(f"重试间隔: {retry_delay}秒")
+# === CONFIG ===
+try:
+    from src.utils.config import (
+        DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY,
+        DEFAULT_MAX_WORKERS, ASTERISK_SERVER_IP, ASTERISK_AMI_SERVER_PORT,
+        AMI_USERNAME, AMI_PASSWORD
+    )
+except ImportError:
+    DEFAULT_MAX_RETRIES = 3
+    DEFAULT_RETRY_DELAY = 1.0
+    DEFAULT_MAX_WORKERS = 100
+    ASTERISK_SERVER_IP = '127.0.0.1'
+    ASTERISK_AMI_SERVER_PORT = 5038
+    AMI_USERNAME = 'admin'
+    AMI_PASSWORD = 'secret'
 
-    # 创建呼叫参数列表
-    call_params = []
-    for i in range(num_concurrent_calls):
-        caller_ext = call_from_start_ext + i
-        call_params.append((caller_ext, call_to_ext))
+logging.basicConfig(level=logging.WARNING)
 
-    # 使用线程池执行并发呼叫
-    start_time = time.time()
-    failed_callers = []  # 记录失败的呼叫者
+# === CONNECTION POOL ===
+class AMIConnectionPool:
+    def __init__(self, host, port, username, password, pool_size=50):
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.pool_size = pool_size
+        self.connections = queue.Queue(maxsize=pool_size)
+        self._init_connections()
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = []
-        for caller_ext, callee_ext in call_params:
-            future = executor.submit(make_single_call_sync, caller_ext, callee_ext, max_retries, retry_delay, server_ip, server_port)
-            futures.append((future, caller_ext, callee_ext))
-
-        results = []
-        for future, caller_ext, callee_ext in futures:
+    def _init_connections(self):
+        for _ in range(self.pool_size):
             try:
-                result = future.result(timeout=60)  # 60秒超时
-                results.append(result)
-                if not result:
-                    failed_callers.append(caller_ext)
-            except Exception as e:
-                print(f"呼叫执行异常: {e} - 呼叫者: {caller_ext}")
-                results.append(False)
-                failed_callers.append(caller_ext)
+                client = AMIClient(address=self.host, port=self.port)
+                future = client.login(username=self.username, secret=self.password)
+                if future.response and future.response.status == 'Success':
+                    self.connections.put(client)
+            except: pass  # Silent fail — will create on demand
 
-    end_time = time.time()
-    duration = end_time - start_time
-
-    # 统计结果
-    successful_calls = sum(results)
-    failed_calls = len(results) - successful_calls
-
-    print(f"\n=== 并发呼叫测试完成 ===")
-    print(f"总呼叫数: {num_concurrent_calls}")
-    print(f"成功呼叫: {successful_calls}")
-    print(f"失败呼叫: {failed_calls}")
-    print(f"总耗时: {duration:.2f} 秒")
-    print(f"平均每个呼叫耗时: {duration/num_concurrent_calls:.2f} 秒")
-    
-    # 显示失败的呼叫者
-    if failed_callers:
-        print(f"\n=== 失败呼叫者列表 ===")
-        print(f"失败呼叫者数量: {len(failed_callers)}")
-        print(f"失败呼叫者: {', '.join(map(str, failed_callers))}")
-        
-        # 按范围分组显示
-        if len(failed_callers) > 20:
-            print(f"\n失败呼叫者范围:")
-            failed_callers.sort()
-            ranges = []
-            start = failed_callers[0]
-            end = start
-            
-            for i in range(1, len(failed_callers)):
-                if failed_callers[i] == end + 1:
-                    end = failed_callers[i]
-                else:
-                    if start == end:
-                        ranges.append(str(start))
-                    else:
-                        ranges.append(f"{start}-{end}")
-                    start = failed_callers[i]
-                    end = start
-            
-            if start == end:
-                ranges.append(str(start))
+    def get_connection(self):
+        try:
+            return self.connections.get_nowait()
+        except queue.Empty:
+            client = AMIClient(address=self.host, port=self.port)
+            future = client.login(username=self.username, secret=self.password)
+            if future.response and future.response.status == 'Success':
+                return client
             else:
-                ranges.append(f"{start}-{end}")
-            
-            print(f"失败范围: {', '.join(ranges)}")
-    else:
-        print(f"\n✅ 所有呼叫都成功了！")
+                raise Exception("无法登录AMI")
 
+    def return_connection(self, client):
+        try:
+            self.connections.put_nowait(client)
+        except queue.Full:
+            client.logoff()
+
+    def close_all(self):
+        while not self.connections.empty():
+            try:
+                client = self.connections.get_nowait()
+                client.logoff()
+            except: pass
+
+ami_pool = None
+
+# === MAKE CALL ===
+def make_call_with_retry(call_id, max_retries=DEFAULT_MAX_RETRIES, retry_delay=DEFAULT_RETRY_DELAY):
+    global ami_pool
+    client = None
+    retry_count = 0
+    start_time = time.time()
+
+    while retry_count <= max_retries:
+        try:
+            client = ami_pool.get_connection()
+
+            # ✅ USE LOCAL CHANNEL + YOUR WORKING CONTEXT
+            action = SimpleAction(
+                'Originate',
+                Channel='Local/1201@stress-call-flow/n',  # ← Scalable
+                Exten='1201',
+                Context='stress-call-flow',              # ← Your working context
+                Priority=1,
+                CallerID=f'StressTest <{call_id}>',
+                Timeout=30000,
+                Async=True                               # ← Fast, non-blocking
+            )
+
+            response = client.send_action(action).response
+
+            if not response:
+                raise Exception("无响应")
+
+            # ✅ ONLY Success = accepted by Asterisk
+            if response.status == 'Success':
+                ami_pool.return_connection(client)
+                return {
+                    'call_id': call_id,
+                    'success': True,
+                    'error': None,
+                    'retry_count': retry_count,
+                    'duration': time.time() - start_time
+                }
+            else:
+                error_msg = getattr(response, 'message', '未知错误')
+                if retry_count < max_retries:
+                    retry_count += 1
+                    time.sleep(retry_delay)
+                    continue
+                else:
+                    ami_pool.return_connection(client)
+                    return {
+                        'call_id': call_id,
+                        'success': False,
+                        'error': f"AMI拒绝: {error_msg}",
+                        'retry_count': retry_count,
+                        'duration': time.time() - start_time
+                    }
+
+        except Exception as e:
+            if retry_count < max_retries:
+                retry_count += 1
+                time.sleep(retry_delay)
+                continue
+            else:
+                if client:
+                    ami_pool.return_connection(client)
+                return {
+                    'call_id': call_id,
+                    'success': False,
+                    'error': f"异常: {str(e)}",
+                    'retry_count': retry_count,
+                    'duration': time.time() - start_time
+                }
+        finally:
+            if client:
+                ami_pool.return_connection(client)
+
+    return {
+        'call_id': call_id,
+        'success': False,
+        'error': "达到最大重试次数",
+        'retry_count': retry_count,
+        'duration': time.time() - start_time
+    }
+
+# === STRESS TEST ===
+def stress_test_concurrent_calls(num_calls, max_workers=DEFAULT_MAX_WORKERS, max_retries=DEFAULT_MAX_RETRIES, retry_delay=DEFAULT_RETRY_DELAY):
+    global ami_pool
+    print(f"🚀 发起 {num_calls} 并发呼叫")
+    print(f"🧵 线程: {max_workers} | 🔄 重试: {max_retries} | ⏱️ 间隔: {retry_delay}s")
+
+    ami_pool = AMIConnectionPool(ASTERISK_SERVER_IP, ASTERISK_AMI_SERVER_PORT, AMI_USERNAME, AMI_PASSWORD, pool_size=max_workers)
+    start_time = time.time()
+    results = []
+
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(make_call_with_retry, i, max_retries, retry_delay) for i in range(1, num_calls + 1)]
+            
+            completed = 0
+            for future in as_completed(futures):
+                try:
+                    result = future.result(timeout=60)
+                    results.append(result)
+                    completed += 1
+                    if completed % 100 == 0:
+                        success = sum(1 for r in results if r['success'])
+                        print(f"📊 {completed}/{num_calls} | 成功: {success}")
+                except Exception as e:
+                    results.append({
+                        'call_id': completed + 1,
+                        'success': False,
+                        'error': f"超时: {str(e)}",
+                        'retry_count': 0,
+                        'duration': 0
+                    })
+
+        # Summary
+        success = [r for r in results if r['success']]
+        total_duration = time.time() - start_time
+        success_rate = len(success) / num_calls * 100 if num_calls > 0 else 0
+
+        print(f"\n✅ 总呼叫: {num_calls}")
+        print(f"🎉 AMI接受: {len(success)} ({success_rate:.1f}%)")
+        print(f"⏱️  总耗时: {total_duration:.2f} 秒")
+        print(f"⚡ 速率: {num_calls/total_duration:.2f} 呼叫/秒")
+
+        return results
+
+    finally:
+        if ami_pool:
+            ami_pool.close_all()
+
+# === CLI ===
 def parse_args():
-    parser = argparse.ArgumentParser(description="Asterisk AMI 并发呼叫压力测试")
-    parser.add_argument('--start', '-s', type=int, default=DEFAULT_CALL_FROM_START_EXT, 
-                       help='起始分机号 (默认: {})'.format(DEFAULT_CALL_FROM_START_EXT))
-    parser.add_argument('--end', '-e', type=int, 
-                       default=DEFAULT_CALL_FROM_START_EXT + DEFAULT_NUM_CONCURRENT_CALLS - 1, 
-                       help='结束分机号（包含）(默认: {})'.format(DEFAULT_CALL_FROM_START_EXT + DEFAULT_NUM_CONCURRENT_CALLS - 1))
-    parser.add_argument('--to', '-t', type=str, default=DEFAULT_CALL_TO_EXT, 
-                       help='目标分机号 (默认: {})'.format(DEFAULT_CALL_TO_EXT))
-    parser.add_argument('--max-workers', '-w', type=int, default=DEFAULT_MAX_WORKERS, 
-                       help='线程池最大工作线程数 (默认: {})'.format(DEFAULT_MAX_WORKERS))
-    parser.add_argument('--max-retries', '-r', type=int, default=DEFAULT_MAX_RETRIES, 
-                       help='最大重试次数 (默认: {})'.format(DEFAULT_MAX_RETRIES))
-    parser.add_argument('--retry-delay', '-d', type=int, default=DEFAULT_RETRY_DELAY, 
-                       help='重试间隔秒数 (默认: {})'.format(DEFAULT_RETRY_DELAY))
-    parser.add_argument('--server', '-S', default=ASTERISK_SERVER_IP, 
-                       help='Asterisk服务器IP (默认: {})'.format(ASTERISK_SERVER_IP))
-    parser.add_argument('--server-port', '-P', type=int, default=ASTERISK_SERVER_PORT, 
-                       help='Asterisk服务器端口 (默认: {})'.format(ASTERISK_SERVER_PORT))
-    args = parser.parse_args()
-    return args
+    parser = argparse.ArgumentParser(description="Asterisk 压力测试 (简单模式)")
+    parser.add_argument('--calls', '-c', type=int, default=100, help='并发呼叫数')
+    parser.add_argument('--workers', '-w', type=int, default=50, help='工作线程数')
+    parser.add_argument('--retries', '-r', type=int, default=3, help='重试次数')
+    parser.add_argument('--delay', '-d', type=float, default=1.0, help='重试间隔')
+    return parser.parse_args()
 
 if __name__ == "__main__":
     args = parse_args()
+    print("=== Asterisk 压力测试 ===")
     
-    # 验证参数
-    if args.start > args.end:
-        print("错误: 起始分机号不能大于结束分机号")
-        sys.exit(1)
-    
-    num_concurrent_calls = args.end - args.start + 1
-    
-    print("=== Asterisk AMI 并发呼叫压力测试 ===")
-    print(f"Asterisk服务器: {args.server}:{args.server_port}")
-    print(f"分机范围: {args.start} - {args.end}")
-    print(f"目标分机: {args.to}")
-    print(f"最大并发数: {args.max_workers}")
-    print(f"最大重试次数: {args.max_retries}")
-    print(f"重试间隔: {args.retry_delay}秒")
-    print("=" * 40)
-    
-    asyncio.run(
-        stress_test_asterisk(
-            num_concurrent_calls=num_concurrent_calls,
-            call_from_start_ext=args.start,
-            call_to_ext=args.to,
-            max_workers=args.max_workers,
-            max_retries=args.max_retries,
-            retry_delay=args.retry_delay,
-            server_ip=args.server,
-            server_port=args.server_port
+    try:
+        results = stress_test_concurrent_calls(
+            num_calls=args.calls,
+            max_workers=args.workers,
+            max_retries=args.retries,
+            retry_delay=args.delay
         )
-    )
+        print(f"\n👋 完成!")
+    except KeyboardInterrupt:
+        print("\n🛑 用户中断")
+    except Exception as e:
+        print(f"\n💥 错误: {e}")

@@ -75,29 +75,35 @@ CREATE TABLE audio_play_debug (
     audio1_played BOOLEAN DEFAULT FALSE,    -- 音频1是否播放
     audio2_played BOOLEAN DEFAULT FALSE,     -- 音频2是否播放  
     audio3_played BOOLEAN DEFAULT FALSE,    -- 音频3是否播放
+    audio4_played BOOLEAN DEFAULT FALSE,    -- 音频4是否播放
+    audio5_played BOOLEAN DEFAULT FALSE,    -- 音频5是否播放
     
     -- 音频文件名
     audio1_file VARCHAR(255),               -- 音频1文件名
     audio2_file VARCHAR(255),               -- 音频2文件名
     audio3_file VARCHAR(255),               -- 音频3文件名
-    
+    audio4_file VARCHAR(255),               -- 音频4文件名
+    audio5_file VARCHAR(255),               -- 音频5文件名
     -- 播放成功状态
     audio1_success BOOLEAN DEFAULT FALSE,    -- 音频1播放成功
     audio2_success BOOLEAN DEFAULT FALSE,   -- 音频2播放成功
     audio3_success BOOLEAN DEFAULT FALSE,  -- 音频3播放成功
-    
+    audio4_success BOOLEAN DEFAULT FALSE,  -- 音频4播放成功
+    audio5_success BOOLEAN DEFAULT FALSE,  -- 音频5播放成功
     -- 错误信息
     audio1_error TEXT,                      -- 音频1错误信息
     audio2_error TEXT,                      -- 音频2错误信息
     audio3_error TEXT,                      -- 音频3错误信息
-
+    audio4_error TEXT,                      -- 音频4错误信息
+    audio5_error TEXT,                      -- 音频5错误信息
     audio1_play_time TIMESTAMP,
     audio2_play_time TIMESTAMP,
     audio3_play_time TIMESTAMP,
-    
+    audio4_play_time TIMESTAMP,
+    audio5_play_time TIMESTAMP,
     -- 时间信息
     call_start_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     call_end_time TIMESTAMP,
-    total_duration INTEGER,                -- 总持续时间（秒）
+    total_duration DECIMAL(10,2),          -- 总持续时间（秒，支持小数）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

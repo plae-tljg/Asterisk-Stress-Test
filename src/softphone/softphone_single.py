@@ -1,7 +1,7 @@
 import time, argparse, logging, os, sys
 from pyVoIP.VoIP import VoIPPhone
 from pyVoIP.VoIP.status import PhoneStatus
-from src.utils.config import (LOCAL_IP, ASTERISK_SERVER_IP, ASTERISK_SERVER_PORT, SIP_PORT, RTP_LOW, RTP_HIGH, TIMEOUT, 
+from src.utils.config import (LOCAL_IP, ASTERISK_SERVER_IP, SIP_PORT, RTP_LOW, RTP_HIGH, TIMEOUT, 
                              SIP_PASSWORD)
 from src.db.database import get_connection_pool, execute_db_operation
 from src.db.db_operations import record_softphone_registration_status
@@ -224,7 +224,7 @@ if __name__ == "__main__":
     
     logger.info(f"Detected Local IP: {LOCAL_IP}")
     logger.info(f"Starting SIP endpoint: {SIP_USERNAME} for testing...")
-    logger.info(f"Server: {ASTERISK_SERVER_IP}:{ASTERISK_SERVER_PORT}")
+    logger.info(f"Server: {ASTERISK_SERVER_IP}:{SIP_PORT}")
     logger.info(f"Local SIP Port: {SIP_PORT}, RTP Ports: {RTP_LOW}-{RTP_HIGH}")
     logger.info("Press Ctrl+C to stop.")
 

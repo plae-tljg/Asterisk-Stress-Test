@@ -20,6 +20,8 @@ DB_CONFIG = {
     "password": "password",
     "host": "192.168.10.244",
     "port": "5432",
+    "maxconn": 2400,
+    "minconn": 20,
 }
 
 # =========================
@@ -72,6 +74,7 @@ AGI_CONFIG = {
     "max_audio_files": 3,
     "delay_between_audio": 1,  # 秒
     "timeout_digits": 5000,    # 毫秒
+    "enable_verbose": False,   # 控制是否向Asterisk控制台输出verbose信息
 }
 
 # =========================
@@ -116,7 +119,7 @@ LOCAL_IP = get_local_ip()
 # 软电话及呼叫相关配置
 # =========================
 ASTERISK_SERVER_IP = "192.168.10.181"   # get_local_ip()
-ASTERISK_SERVER_PORT = 5038
+ASTERISK_AMI_SERVER_PORT = 5038
 AMI_USERNAME = "amiuser"
 AMI_PASSWORD = "password"
 SIP_PASSWORD = "password"
@@ -129,11 +132,16 @@ CALLER_ID_BASE = "Stress Test Caller"
 CONTEXT = "from-internal"
 CALL_DURATION_TIMEOUT = 30000  # 呼叫尝试超时时间（毫秒）
 
-DEFAULT_NUM_CONCURRENT_CALLS = 50
-DEFAULT_CALL_FROM_PREFIX = "PJSIP/"
-DEFAULT_CALL_FROM_START_EXT = 1102
+# 固定端点配置 - 用于压力测试
+FIXED_ENDPOINT = 1102
+
+# 并发呼叫默认配置
+DEFAULT_NUM_CONCURRENT_CALLS = 120
 DEFAULT_CALL_TO_EXT = "1101"
-DEFAULT_MAX_WORKERS = 50
+DEFAULT_MAX_WORKERS = 120
 DEFAULT_MAX_RETRIES = 5  # 最大重试次数
 DEFAULT_RETRY_DELAY = 1.5  # 重试间隔（秒）
+DEFAULT_CALL_TIMEOUT = 30000  # 呼叫超时时间（毫秒）
 
+NUM_SOCKET_LISTEN = 2400
+MAX_WORKERS_AGI = 2400
