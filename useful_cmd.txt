@@ -1,0 +1,11 @@
+too many fiels open
+
+asterisk.conf maxfiles
+
+
+see 
+core show settings
+
+
+set +H
+watch -n 0.5 "sudo asterisk -rx 'manager show connected' | awk '/^[^#-]/ && !/^Username/ {count++} END {print count+0}'"

@@ -1,0 +1,25 @@
+2025-09-15 09:58:37,194 [INFO] Detected Local IP: 192.168.10.244
+2025-09-15 09:58:37,195 [INFO] Starting SIP endpoint: 2241 for testing...
+2025-09-15 09:58:37,195 [INFO] Server: 192.168.10.181:5060
+2025-09-15 09:58:37,195 [INFO] Local SIP Port: 6199, RTP Ports: 12278-12279
+2025-09-15 09:58:37,195 [INFO] Press Ctrl+C to stop.
+2025-09-15 09:58:37,195 [INFO] [2241] 检测到本地IP: 192.168.10.244
+2025-09-15 09:58:37,195 [INFO] [2241] 启动SIP端点: 2241
+2025-09-15 09:58:37,195 [INFO] [2241] 服务器: 192.168.10.181:5060
+2025-09-15 09:58:37,195 [INFO] [2241] 使用端口: SIP=6199, RTP=12278-12279
+2025-09-15 09:58:37,195 [INFO] [2241] 尝试端口: SIP=6199, RTP=12278-12279
+2025-09-15 09:58:37,213 [INFO] [2241] 当前状态: PhoneStatus.REGISTERED
+2025-09-15 09:58:37,213 [INFO] [2241] 已成功注册到Asterisk！
+2025-09-15 09:58:37,213 [INFO] [2241] SIP注册成功，软电话正在运行...
+2025-09-15 10:00:16,091 [INFO] [2241] Incoming call received...
+2025-09-15 10:00:16,102 [INFO] [2241] Call answered.
+2025-09-15 10:00:26,067 [INFO] [2241] Incoming call received...
+2025-09-15 10:00:26,068 [INFO] [2241] Call answered.
+2025-09-15 10:00:32,166 [INFO] [2241] Incoming call received...
+2025-09-15 10:00:32,166 [ERROR] [2241] 端口冲突错误: [Errno 98] Address already in use
+2025-09-15 10:00:46,131 [ERROR] [2241] 网络错误: [Errno 9] Bad file descriptor
+2025-09-15 10:00:56,098 [ERROR] [2241] 网络错误: [Errno 9] Bad file descriptor
+2025-09-15 10:23:59,211 [INFO] 检测到Ctrl+C，正在优雅退出...
+2025-09-15 10:23:59,211 [INFO] [2241] 停止软电话 (当前状态: PhoneStatus.DEREGISTERING)...
+2025-09-15 10:23:59,211 [ERROR] [2241] 停止软电话时发生错误: [Errno 9] Bad file descriptor
+2025-09-15 10:23:59,211 [INFO] Exiting.
