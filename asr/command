@@ -1,0 +1,6 @@
+for N in 1 2 4 8 12 20; do
+  .venv/bin/python scripts/stress/gpu_isolator.py --asr-concurrency $N \
+      --duration 120 --asr-wav /home/fit/Downloads/testing_recording \
+      --out logs/stress/asr_c$N.jsonl
+done
+.venv/bin/python scripts/stress/report.py --isolator logs/stress/asr_c*.jsonl

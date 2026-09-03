@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS public.asterisk_call_records
 (
-    id integer NOT NULL DEFAULT nextval('asterisk_call_records_id_seq'::regclass),
+    id SERIAL PRIMARY KEY,
+    -- id integer NOT NULL DEFAULT nextval('asterisk_call_records_id_seq'::regclass),
     record_time timestamp with time zone DEFAULT now(),
     agi_channel text COLLATE pg_catalog."default",
     agi_uniqueid text COLLATE pg_catalog."default",
@@ -11,9 +12,9 @@ CREATE TABLE IF NOT EXISTS public.asterisk_call_records
     agi_priority text COLLATE pg_catalog."default",
     agi_request text COLLATE pg_catalog."default",
     agi_args text COLLATE pg_catalog."default",
-    insertion_status text COLLATE pg_catalog."default" DEFAULT 'success'::text,
-    CONSTRAINT asterisk_call_records_pkey PRIMARY KEY (id)
-)
+    insertion_status text COLLATE pg_catalog."default" DEFAULT 'success'::text
+    -- CONSTRAINT asterisk_call_records_pkey PRIMARY KEY (id)
+);
 
 TABLESPACE pg_default;
 
@@ -58,11 +59,14 @@ COMMENT ON COLUMN public.asterisk_call_records.insertion_status
     
 CREATE TABLE IF NOT EXISTS public.audio_files
 (
-    id integer NOT NULL DEFAULT nextval('audio_files_id_seq'::regclass),
+    id SERIAL PRIMARY KEY,
+    -- id integer NOT NULL DEFAULT nextval('audio_files_id_seq'::regclass),
     audio_name character varying(255) COLLATE pg_catalog."default" NOT NULL,
-    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT audio_files_pkey PRIMARY KEY (id)
-)
+    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+    -- CONSTRAINT audio_files_pkey PRIMARY KEY (id)
+);
+
+INSERT INTO public.audio_files (audio_name) VALUES ('prompt1.ul'), ('prompt5.ul'), ('prompt3.ul'), ('prompt4.ul'), ('prompt5.ul');
 
 CREATE TABLE audio_play_debug (
     id SERIAL PRIMARY KEY,

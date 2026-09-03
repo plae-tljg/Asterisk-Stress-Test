@@ -10,3 +10,5 @@ watch -n 0.5 "sudo asterisk -rx 'manager show connected' | awk '/^[^#-]/ && !/^U
 watch -n .5 "netstat -an | grep 4573 | wc -l"
 
 channel originate PJSIP/1200 extension 1201@stress-call-flow
+
+watch -n .1 "sudo asterisk -rx 'core show channels' | tail -n 4"

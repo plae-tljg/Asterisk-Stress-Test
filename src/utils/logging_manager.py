@@ -22,6 +22,7 @@ class IndividualLogger:
         self.log_dir = log_dir
         self.logger = None
         self.log_file_path = None
+        self.created_time = datetime.now()  # 记录创建时间用于清理
         self._setup_logger()
     
     def _setup_logger(self):
@@ -32,11 +33,14 @@ class IndividualLogger:
         # 如果callerid是数字，直接使用；否则添加前缀
         if caller_num.isdigit():
             log_filename = f"{caller_num}.log"
+            warning_error_filename = f"{caller_num}_warnings_errors.log"
         else:
             log_filename = f"call_{caller_num}.log"
+            warning_error_filename = f"call_{caller_num}_warnings_errors.log"
         
         # 完整的日志文件路径
         self.log_file_path = os.path.join(self.log_dir, log_filename)
+        self.warning_error_log_path = os.path.join(self.log_dir, warning_error_filename)
         
         # 创建个体日志记录器
         self.logger = logging.getLogger(f"individual_{self.session_id}")
@@ -45,19 +49,25 @@ class IndividualLogger:
         # 清除现有的处理器
         self.logger.handlers.clear()
         
-        # 创建文件处理器
-        file_handler = logging.FileHandler(self.log_file_path, encoding='utf-8')
-        file_handler.setLevel(logging.DEBUG)
+        # 创建完整日志文件处理器
+        full_file_handler = logging.FileHandler(self.log_file_path, encoding='utf-8')
+        full_file_handler.setLevel(logging.DEBUG)
+        
+        # 创建警告/错误日志文件处理器
+        warning_error_handler = logging.FileHandler(self.warning_error_log_path, encoding='utf-8')
+        warning_error_handler.setLevel(logging.WARNING)
         
         # 创建格式器
         formatter = logging.Formatter(
             '%(asctime)s - %(levelname)s - [%(name)s] - %(message)s',
             datefmt='%Y-%m-%d %H:%M:%S'
         )
-        file_handler.setFormatter(formatter)
+        full_file_handler.setFormatter(formatter)
+        warning_error_handler.setFormatter(formatter)
         
         # 添加处理器
-        self.logger.addHandler(file_handler)
+        self.logger.addHandler(full_file_handler)
+        self.logger.addHandler(warning_error_handler)
         
         # 记录呼叫开始信息
         self.logger.info("=" * 80)
@@ -140,6 +150,7 @@ class LoggingManager:
         """设置主日志记录器"""
         # 主日志文件路径
         main_log_file = os.path.join(self.session_log_dir, f"main_{self.session_id}.log")
+        warning_error_log_file = os.path.join(self.session_log_dir, f"warnings_errors_{self.session_id}.log")
         
         # 创建主日志记录器
         self.main_logger = logging.getLogger("main_session")
@@ -148,25 +159,33 @@ class LoggingManager:
         # 清除现有的处理器
         self.main_logger.handlers.clear()
         
-        # 创建文件处理器
-        file_handler = logging.FileHandler(main_log_file, encoding='utf-8')
-        file_handler.setLevel(logging.DEBUG)
+        # 创建完整日志文件处理器
+        full_file_handler = logging.FileHandler(main_log_file, encoding='utf-8')
+        full_file_handler.setLevel(logging.DEBUG)
+        
+        # 创建警告/错误日志文件处理器
+        warning_error_handler = logging.FileHandler(warning_error_log_file, encoding='utf-8')
+        warning_error_handler.setLevel(logging.WARNING)
         
         # 创建格式器
         formatter = logging.Formatter(
             '%(asctime)s - %(levelname)s - [%(name)s] - %(message)s',
             datefmt='%Y-%m-%d %H:%M:%S'
         )
-        file_handler.setFormatter(formatter)
+        full_file_handler.setFormatter(formatter)
+        warning_error_handler.setFormatter(formatter)
         
         # 添加处理器
-        self.main_logger.addHandler(file_handler)
+        self.main_logger.addHandler(full_file_handler)
+        self.main_logger.addHandler(warning_error_handler)
         
         # 记录会话开始信息
         self.main_logger.info("=" * 100)
         self.main_logger.info(f"FastAGI会话开始 - 会话ID: {self.session_id}")
         self.main_logger.info(f"会话开始时间: {self.session_start_time}")
         self.main_logger.info(f"日志目录: {self.session_log_dir}")
+        self.main_logger.info(f"完整日志: {main_log_file}")
+        self.main_logger.info(f"警告/错误日志: {warning_error_log_file}")
         self.main_logger.info("=" * 100)
     
     def create_individual_logger(self, channel: str, caller_info: dict) -> IndividualLogger:
@@ -204,6 +223,38 @@ class LoggingManager:
                 
                 # 在主日志中记录呼叫结束
                 self.main_logger.info(f"移除个体日志记录器 - 通道: {channel}")
+    
+    def cleanup_stale_loggers(self, max_age_hours: int = 24):
+        """清理超过指定时间的日志记录器"""
+        with self._lock:
+            current_time = datetime.now()
+            stale_channels = []
+            
+            for channel, logger in self.individual_loggers.items():
+                # 检查日志记录器是否超过最大年龄
+                if hasattr(logger, 'created_time'):
+                    age_hours = (current_time - logger.created_time).total_seconds() / 3600
+                    if age_hours > max_age_hours:
+                        stale_channels.append(channel)
+            
+            # 清理过期的日志记录器
+            for channel in stale_channels:
+                self.main_logger.warning(f"清理过期日志记录器 - 通道: {channel}")
+                individual_logger = self.individual_loggers[channel]
+                individual_logger.close()
+                del self.individual_loggers[channel]
+            
+            return len(stale_channels)
+    
+    def get_logger_stats(self) -> dict:
+        """获取日志记录器统计信息"""
+        with self._lock:
+            return {
+                'total_loggers': len(self.individual_loggers),
+                'logger_channels': list(self.individual_loggers.keys()),
+                'session_id': self.session_id,
+                'session_duration': (datetime.now() - self.session_start_time).total_seconds()
+            }
     
     def log_main_event(self, level: str, message: str, **kwargs):
         """在主日志中记录事件"""
@@ -264,3 +315,17 @@ def cleanup_logging_manager():
     if _logging_manager:
         _logging_manager.close_session()
         _logging_manager = None
+
+def get_logging_manager_stats() -> dict:
+    """获取日志管理器统计信息"""
+    global _logging_manager
+    if _logging_manager:
+        return _logging_manager.get_logger_stats()
+    return {'total_loggers': 0, 'logger_channels': [], 'session_id': None, 'session_duration': 0}
+
+def cleanup_stale_loggers(max_age_hours: int = 24) -> int:
+    """清理过期的日志记录器"""
+    global _logging_manager
+    if _logging_manager:
+        return _logging_manager.cleanup_stale_loggers(max_age_hours)
+    return 0

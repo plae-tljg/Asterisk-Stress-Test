@@ -57,6 +57,7 @@ def close_connection_pool():
 def execute_db_operation(operation_func, *args, **kwargs):
     """执行数据库操作的辅助函数，自动管理连接"""
     connection = None
+    pool = None
     try:
         # 从连接池获取临时连接
         pool = get_connection_pool()
@@ -75,3 +76,36 @@ def execute_db_operation(operation_func, *args, **kwargs):
                 pool.putconn(connection)
             except Exception as e:
                 logger.error(f"归还数据库连接失败: {e}")
+                # 如果归还失败，尝试关闭连接
+                try:
+                    connection.close()
+                except:
+                    pass
+
+def get_pool_stats():
+    """获取连接池统计信息"""
+    global _connection_pool
+    if _connection_pool:
+        try:
+            return {
+                'minconn': _connection_pool.minconn,
+                'maxconn': _connection_pool.maxconn,
+                'closed': _connection_pool.closed
+            }
+        except:
+            return {'error': '无法获取连接池统计信息'}
+    return {'error': '连接池未初始化'}
+
+def cleanup_idle_connections():
+    """清理空闲连接"""
+    global _connection_pool
+    if _connection_pool and not _connection_pool.closed:
+        try:
+            # 强制关闭所有空闲连接
+            _connection_pool.closeall()
+            logger.info("已清理所有数据库连接")
+            return True
+        except Exception as e:
+            logger.error(f"清理数据库连接失败: {e}")
+            return False
+    return False

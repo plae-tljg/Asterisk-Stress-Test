@@ -1,25 +1,22 @@
-#the venv is on /home/fit/Downloads/test_phone/bin/python
-# 压力测试脚本依赖包
+# Consolidated dependencies for all code in this archive.
+# Create the venv with:  python3.10 -m venv .venv  &&  .venv/bin/pip install -r requirements.txt
+# NOTE: The venv itself is intentionally NOT archived (excluded from git and any zip);
+# it must be recreated from this file. All code targets Python 3.10.
+
+# --- Asterisk stress-test / FastAGI / AMI ---
 pyst2
 asterisk-ami==0.1.7
-asyncio==4.0.0
 psycopg2==2.9.10
 psycopg2-binary==2.9.10
 pyVoIP==1.6.8
+pika
 
-# # mysql-connector-python>=8.0.0
-# # psutil>=5.8.0
+# --- Misc ---
+psutil>=5.8.0
 
-# # 自动接听脚本依赖包
-# pyautogui>=0.9.53
-# Pillow>=8.3.0
-# opencv-python>=4.5.0
-
-# # VoIP软电话模拟包
-# pyaudio>=0.2.11
-
-# # 其他工具包
-# requests>=2.25.0
-# numpy>=1.21.0
-# pandas>=1.3.0
-# matplotlib>=3.4.0
+# Notes:
+# - asyncio==4.0.0 was previously listed but is an obsolete empty PyPI placeholder;
+#   the stdlib asyncio is used instead. Removed on merge (2026-09-03).
+# - pyst2 provides the `asterisk` namespace (agi.py / manager.py); asterisk-ami
+#   provides `asterisk.ami`. They coexist in the same venv.
+# - psql_examples/ (test.py, test2.py) only need psycopg2, already covered above.

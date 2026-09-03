@@ -15,21 +15,22 @@ from src.db.database import get_connection_pool, close_connection_pool, execute_
 from src.db.audio_debug import (create_audio_debug_table, record_audio_play_debug, update_call_end_debug)
 from src.db.db_operations import (record_call_info_db, get_total_audio_count_db, get_next_audio_file_db)
 from src.utils.call_tracker import CallTracker, ConnectionStats
-from src.utils.config import get_audio_config, get_logging_config, get_improved_logging_config, get_agi_config, NUM_SOCKET_LISTEN, MAX_WORKERS_AGI
+from src.utils.config import get_audio_config, get_logging_config, get_improved_logging_config, get_agi_config, NUM_SOCKET_LISTEN, MAX_WORKERS_AGI, ASTERISK_SERVER_IP, ASTERISK_AMI_SERVER_PORT, AMI_USERNAME, AMI_PASSWORD
 from src.utils.logging_manager import initialize_logging_manager, cleanup_logging_manager
+from src.utils.memory_monitor import initialize_memory_monitor, cleanup_memory_monitor, get_memory_stats
+from src.monitor.ami_channel_monitor import initialize_channel_monitor, cleanup_channel_monitor, register_channel_logger
 
 # 配置日志
 logging_config = get_logging_config()
 improved_logging_config = get_improved_logging_config()
 
-# 设置传统日志（保持向后兼容）
-logging.basicConfig(
-    level=getattr(logging, logging_config['log_level']),
-    format=logging_config['log_format'],
-    handlers=[
-        logging.FileHandler(f"{logging_config['log_directory']}/{logging_config['log_file']}"),
-        logging.StreamHandler(sys.stderr)
-    ]
+# 设置过滤的日志系统（完整日志到文件，警告/错误到控制台）
+from src.utils.console_logging import setup_filtered_logging
+
+# 设置过滤的日志记录 - 控制台只显示警告和错误，但文件记录所有级别
+log_handlers = setup_filtered_logging(
+    f"{logging_config['log_directory']}/{logging_config['log_file']}",
+    "DEBUG"  # 文件记录所有级别，控制台处理器会过滤为WARNING及以上
 )
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,9 @@ def agi_verbose_if_enabled(agi, message):
 
 def handle_call(agi, conn, addr):
     """处理单个来电"""
+    channel = None
+    individual_logger = None
+    
     # 获取AGI环境信息
     channel = getattr(agi, 'env', {}).get('agi_channel', f'FastAGI-{addr[0]}-{addr[1]}')
     unique_id = getattr(agi, 'env', {}).get('agi_uniqueid', f'fastagi-{int(time.time())}')
@@ -101,14 +105,17 @@ def handle_call(agi, conn, addr):
     # 创建个体日志记录器
     individual_logger = logging_manager.create_individual_logger(channel, caller_info)
     
-    # 记录调试信息
+    # 注册通道到AMI监控器（用于异步清理）
+    register_channel_logger(channel, individual_logger.logger.name)
+    
+    # 记录调试信息（只写入日志文件，不显示在控制台）
     individual_logger.log_event("调试信息", f"原始AGI环境变量 - callerid: {getattr(agi, 'env', {}).get('agi_callerid', 'N/A')}, "
-                                        f"calleridname: {getattr(agi, 'env', {}).get('agi_calleridname', 'N/A')}, "
-                                        f"channel: {channel}")
+                                    f"calleridname: {getattr(agi, 'env', {}).get('agi_calleridname', 'N/A')}, "
+                                    f"channel: {channel}")
     individual_logger.log_event("调试信息", f"处理后的callerid_num: {display_callerid}, 基础分机号: {base_ext}")
     
-    # 同时记录到传统日志
-    logger.info(f"[{channel}] 调试信息 - 原始callerid: {getattr(agi, 'env', {}).get('agi_callerid', 'N/A')}, "
+    # 记录到传统日志（DEBUG级别，不会显示在控制台）
+    logger.debug(f"[{channel}] 调试信息 - 原始callerid: {getattr(agi, 'env', {}).get('agi_callerid', 'N/A')}, "
                 f"处理后callerid_num: {display_callerid}, 基础分机号: {base_ext}")
     
     # 开始跟踪这个呼叫
@@ -120,10 +127,16 @@ def handle_call(agi, conn, addr):
         individual_logger.log_event("连接开始", f"来自 {addr} 的连接已建立", addr=addr)
         agi_verbose_if_enabled(agi, "开始处理来电...")
         
+        # 记录连接信息到日志文件（DEBUG级别，不显示在控制台）
+        logger.debug(f"[{channel}] 连接开始 - 来自 {addr} 的连接已建立")
+        
         # 首先更新数据库记录呼叫状态（使用临时连接）
         call_tracker.log_event(channel, "数据库记录", "开始记录呼叫信息到数据库")
         individual_logger.log_event("数据库记录", "开始记录呼叫信息到数据库")
         agi_verbose_if_enabled(agi, "记录呼叫信息到数据库...")
+        
+        # 记录数据库操作到日志文件（DEBUG级别）
+        logger.debug(f"[{channel}] 开始记录呼叫信息到数据库")
         
         # 获取剩余的AGI环境信息
         priority = getattr(agi, 'env', {}).get('agi_priority', '1')
@@ -141,10 +154,12 @@ def handle_call(agi, conn, addr):
             call_tracker.log_event(channel, "数据库记录", "呼叫信息记录成功")
             individual_logger.log_event("数据库记录", "呼叫信息记录成功")
             agi_verbose_if_enabled(agi, "呼叫信息记录成功")
+            logger.debug(f"[{channel}] 呼叫信息记录成功")
         else:
             call_tracker.log_error(channel, "数据库记录", "呼叫信息记录失败，但继续处理")
             individual_logger.log_error("数据库记录", "呼叫信息记录失败，但继续处理")
             agi_verbose_if_enabled(agi, "呼叫信息记录失败，但继续处理")
+            logger.warning(f"[{channel}] 呼叫信息记录失败，但继续处理")
         
         # 获取音频配置
         audio_config = get_audio_config()
@@ -153,22 +168,25 @@ def handle_call(agi, conn, addr):
         total_files = execute_db_operation(get_total_audio_count_db)
         call_tracker.log_event(channel, "音频查询", f"数据库中共有 {total_files} 个音频文件")
         individual_logger.log_event("音频查询", f"数据库中共有 {total_files} 个音频文件", total_files=total_files)
+        logger.debug(f"[{channel}] 数据库中共有 {total_files} 个音频文件")
         
         if total_files == 0:
             agi_verbose_if_enabled(agi, "数据库中没有音频文件")
             call_tracker.log_error(channel, "音频文件", "数据库中没有音频文件")
             individual_logger.log_error("音频文件", "数据库中没有音频文件")
+            logger.error(f"[{channel}] 数据库中没有音频文件")
             stats.connection_completed()
             call_tracker.end_call(channel, 'failed')
             individual_logger.log_call_end('failed', reason="数据库中没有音频文件")
             logging_manager.remove_individual_logger(channel)
             return
         
-        # 循环播放3次
+        # 循环播放5次
         for round_num in range(5):
             call_tracker.log_event(channel, "播放轮次", f"开始第 {round_num + 1} 轮播放")
             individual_logger.log_event("播放轮次", f"开始第 {round_num + 1} 轮播放", round=round_num + 1)
             agi_verbose_if_enabled(agi, f"第 {round_num + 1} 轮播放开始...")
+            logger.debug(f"[{channel}] 开始第 {round_num + 1} 轮播放")
             
             # 从数据库获取音频文件（使用临时连接）
             audio_file = execute_db_operation(get_next_audio_file_db, round_num % total_files)
@@ -181,6 +199,7 @@ def handle_call(agi, conn, addr):
                 individual_logger.log_event("音频准备", f"准备播放音频文件: {audio_file} (使用名称: {audio_name})", 
                                            audio_file=audio_file, audio_name=audio_name, round=round_num + 1)
                 agi_verbose_if_enabled(agi, f"播放音频文件: {audio_name}")
+                logger.debug(f"[{channel}] 播放音频文件: {audio_name}")
                 
                 # 播放音频文件
                 audio_play_start_time = datetime.now()
@@ -189,6 +208,7 @@ def handle_call(agi, conn, addr):
                     call_tracker.log_audio_play(channel, audio_name, success=True)
                     individual_logger.log_audio_play(audio_name, success=True, round=round_num + 1)
                     agi_verbose_if_enabled(agi, f"完成播放: {audio_name}")
+                    logger.debug(f"[{channel}] 完成播放: {audio_name}")
                     
                     # 记录音频播放调试信息（成功）
                     execute_db_operation(
@@ -201,6 +221,7 @@ def handle_call(agi, conn, addr):
                     call_tracker.log_audio_play(channel, audio_name, success=False, error=str(play_error))
                     individual_logger.log_audio_play(audio_name, success=False, error=str(play_error), round=round_num + 1)
                     agi_verbose_if_enabled(agi, f"播放失败: {audio_name}")
+                    logger.error(f"[{channel}] 播放失败: {audio_name} - {str(play_error)}")
                     
                     # 记录音频播放调试信息（失败）
                     execute_db_operation(
@@ -212,17 +233,20 @@ def handle_call(agi, conn, addr):
                 call_tracker.log_error(channel, "音频获取", f"第 {round_num + 1} 轮：无法获取音频文件")
                 individual_logger.log_error("音频获取", f"第 {round_num + 1} 轮：无法获取音频文件", round=round_num + 1)
                 agi_verbose_if_enabled(agi, f"第 {round_num + 1} 轮：无法获取音频文件")
+                logger.error(f"[{channel}] 第 {round_num + 1} 轮：无法获取音频文件")
             
             # 在每次播放后等待2秒（除了最后一次）
             if round_num < 2:  # 不是最后一轮
                 call_tracker.log_event(channel, "等待", "等待2秒后播放下一轮...")
                 individual_logger.log_event("等待", "等待2秒后播放下一轮...", round=round_num + 1)
                 agi_verbose_if_enabled(agi, "等待2秒后播放下一轮...")
+                logger.debug(f"[{channel}] 等待2秒后播放下一轮...")
                 # time.sleep(2) # sleep for maintaining time
         
         call_tracker.log_event(channel, "播放完成", "所有音频文件播放完成")
         individual_logger.log_event("播放完成", "所有音频文件播放完成")
         agi_verbose_if_enabled(agi, "所有音频文件播放完成")
+        logger.debug(f"[{channel}] 所有音频文件播放完成")
         
         # 更新呼叫结束调试信息
         call_end_time = datetime.now()
@@ -238,46 +262,86 @@ def handle_call(agi, conn, addr):
                     update_call_end_debug,
                     channel, unique_id, call_end_time, total_duration
                 )
+                logger.debug(f"[{channel}] 呼叫完成，总时长: {total_duration:.2f}秒")
             except (ValueError, TypeError) as e:
                 call_tracker.log_error(channel, "时间计算错误", f"无法计算呼叫时长: {e}")
                 individual_logger.log_error("时间计算错误", f"无法计算呼叫时长: {e}", error=str(e))
+                logger.error(f"[{channel}] 时间计算错误: {e}")
         
-        agi.hangup()
+        try:
+            agi.hangup()
+        except:
+            pass
         
         stats.connection_completed()
         call_tracker.end_call(channel, 'completed')
         individual_logger.log_call_end('completed', duration=total_duration if call_info else 0)
-        logging_manager.remove_individual_logger(channel)
             
     except Exception as e:
-        call_tracker.log_error(channel, "处理错误", f"处理来电时发生错误: {e}")
-        individual_logger.log_error("处理错误", f"处理来电时发生错误: {e}", error=str(e))
+        if channel:
+            call_tracker.log_error(channel, "处理错误", f"处理来电时发生错误: {e}")
+        if individual_logger:
+            individual_logger.log_error("处理错误", f"处理来电时发生错误: {e}", error=str(e))
         agi_verbose_if_enabled(agi, f"处理来电时发生错误: {e}")
         
-        agi.hangup()
-        stats.connection_failed()
-        call_tracker.end_call(channel, 'failed')
-        individual_logger.log_call_end('failed', error=str(e))
-        logging_manager.remove_individual_logger(channel)
-    finally:
-        # 确保连接被关闭
         try:
-            conn.close()
-            call_tracker.log_event(channel, "连接关闭", f"来自 {addr} 的连接已关闭")
-            individual_logger.log_event("连接关闭", f"来自 {addr} 的连接已关闭", addr=addr)
-            print("just finally exited")
-            return
+            agi.hangup()
         except:
             pass
+        
+        stats.connection_failed()
+        if channel:
+            call_tracker.end_call(channel, 'failed')
+        if individual_logger:
+            individual_logger.log_call_end('failed', error=str(e))
+    finally:
+        # 快速清理 - 只关闭连接，资源清理由AMI监控器异步处理
+        try:
+            if conn:
+                conn.close()
+            if channel:
+                call_tracker.log_event(channel, "连接关闭", f"来自 {addr} 的连接已关闭")
+            if individual_logger:
+                individual_logger.log_event("连接关闭", f"来自 {addr} 的连接已关闭", addr=addr)
+            logger.debug(f"[{channel}] 连接已关闭")
+        except Exception as e:
+            logger.error(f"关闭连接时发生错误: {e}")
+        
+        # 如果AMI监控器不可用，使用传统清理方式作为后备
+        try:
+            from src.monitor.ami_channel_monitor import get_channel_monitor
+            monitor = get_channel_monitor()
+            if not monitor or not monitor.running:
+                # AMI监控器不可用，使用传统清理
+                if channel and individual_logger:
+                    logging_manager.remove_individual_logger(channel)
+                    logger.debug(f"[{channel}] 使用传统方式清理日志记录器")
+        except Exception as e:
+            logger.error(f"后备清理失败: {e}")
+        
+        # 注意：优先使用AMI监控器异步处理，传统清理作为后备
     
 
 def signal_handler(signum, frame):
     """信号处理器，用于优雅关闭"""
     logger.info("收到关闭信号，正在优雅关闭服务器...")
+    
+    # 获取最终统计信息
+    try:
+        memory_stats = get_memory_stats()
+        logger.info(f"最终内存统计: {memory_stats}")
+    except:
+        pass
+    
     # 关闭数据库连接池
     close_connection_pool()
     # 清理日志管理器
     cleanup_logging_manager()
+    # 清理内存监控器
+    cleanup_memory_monitor()
+    # 清理AMI通道监控器
+    cleanup_channel_monitor()
+    
     sys.exit(0)
 
 def main():
@@ -305,6 +369,48 @@ def main():
         logger.error(f"数据库连接池初始化失败: {e}")
         return
     
+    # 初始化内存监控器
+    try:
+        logger.info("初始化内存监控器...")
+        initialize_memory_monitor(cleanup_threshold_mb=1000, cleanup_interval=300)  # 1GB阈值，5分钟检查间隔
+        logger.info("内存监控器初始化成功")
+    except Exception as e:
+        logger.error(f"内存监控器初始化失败: {e}")
+        # 内存监控器失败不应该阻止服务器启动
+    
+    # 初始化AMI通道监控器
+    try:
+        logger.info("🔧 开始初始化AMI通道监控器...")
+        logger.info(f"📡 AMI连接参数: {ASTERISK_SERVER_IP}:{ASTERISK_AMI_SERVER_PORT}, 用户: {AMI_USERNAME}")
+        
+        # 测试导入AMI监控器模块
+        logger.debug("测试导入AMI监控器模块...")
+        from src.monitor.ami_channel_monitor import initialize_channel_monitor
+        logger.debug("✅ AMI监控器模块导入成功")
+        
+        logger.info("🚀 调用AMI监控器初始化函数...")
+        ami_success = initialize_channel_monitor(
+            ASTERISK_SERVER_IP, ASTERISK_AMI_SERVER_PORT, AMI_USERNAME, AMI_PASSWORD
+        )
+        
+        logger.info(f"📊 AMI通道监控器初始化结果: {ami_success}")
+        
+        if ami_success:
+            logger.info("✅ AMI通道监控器初始化成功")
+        else:
+            logger.warning("❌ AMI通道监控器初始化失败，将使用传统清理方式")
+            logger.warning("请检查Asterisk的manager.conf配置:")
+            logger.warning("1. 确保AMI服务已启用 (enabled = yes)")
+            logger.warning("2. 检查用户名和密码是否正确")
+            logger.warning("3. 确认网络连接正常")
+            logger.warning("4. 检查防火墙是否阻止5038端口")
+    except Exception as e:
+        logger.error(f"💥 AMI通道监控器初始化异常: {e}")
+        logger.error(f"异常类型: {type(e).__name__}")
+        import traceback
+        logger.error(f"异常堆栈: {traceback.format_exc()}")
+        # AMI监控器失败不应该阻止服务器启动
+    
     # 注册信号处理器
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
@@ -316,17 +422,20 @@ def main():
     server_socket.listen(NUM_SOCKET_LISTEN)  # 增加监听队列大小
     
     logger.info("高并发FastAGI服务器正在监听端口4573...")
-    print("高并发FastAGI服务器正在监听端口4573...")
-    print("支持160+并发连接")
+    logger.info("支持160+并发连接")
     
     # 创建线程池，支持160+并发连接
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        logger.info(f"线程池已启动，最大工作线程数: {MAX_WORKERS}")
+        logger.debug(f"线程池已启动，最大工作线程数: {MAX_WORKERS}")
+        
+        # 添加定期内存报告
+        last_memory_report = time.time()
+        memory_report_interval = 1800  # 30分钟报告一次
         
         while True:
             try:
                 conn, addr = server_socket.accept()
-                logger.info(f"收到来自 {addr} 的新连接")
+                logger.debug(f"收到来自 {addr} 的新连接")
                 
                 # 创建AGI对象
                 agi = AGI(stdin=conn.makefile('r'), stdout=conn.makefile('w'), stderr=sys.stderr)
@@ -334,12 +443,27 @@ def main():
                 # 提交任务到线程池
                 future = executor.submit(handle_call, agi, conn, addr)
                 
+                # 定期报告内存使用情况和AMI监控状态
+                current_time = time.time()
+                if current_time - last_memory_report > memory_report_interval:
+                    try:
+                        memory_stats = get_memory_stats()
+                        logger.info(f"定期内存报告: {memory_stats}")
+                        
+                        # 报告AMI监控状态
+                        from src.monitor.ami_channel_monitor import get_monitor_stats
+                        monitor_stats = get_monitor_stats()
+                        logger.info(f"AMI监控状态: {monitor_stats}")
+                        
+                        last_memory_report = current_time
+                    except Exception as e:
+                        logger.error(f"获取统计信息失败: {e}")
+                
                 # 可选：记录future对象以便后续处理
                 # 这里我们不需要等待结果，让线程池自动管理
                 
             except Exception as e:
                 logger.error(f"服务器错误: {e}")
-                print(f"服务器错误: {e}")
                 break
     
     # 关闭服务器套接字

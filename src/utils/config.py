@@ -9,7 +9,7 @@ import os
 import socket
 from datetime import datetime
 
-VENV_PATH = "/home/fit/Videos/phone_stress_test/test_phone_stress_env/bin/python"
+VENV_PATH = "/home/fit/Downloads/asterisk_stress_tests/.venv/bin/python"
 
 # =========================
 # 数据库配置
@@ -18,9 +18,9 @@ DB_CONFIG = {
     "dbname": "asterisk_server_lkm",
     "user": "postgres",
     "password": "password",
-    "host": "192.168.10.244",
+    "host": "192.168.10.181",
     "port": "5432",
-    "maxconn": 2400,
+    "maxconn": 3000,
     "minconn": 20,
 }
 
@@ -65,13 +65,15 @@ IMPROVED_LOGGING_CONFIG = {
     "enable_session_logging": True,     # 启用会话日志
     "individual_log_format": "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s",
     "session_log_format": "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s",
+    "console_log_level": "WARNING",     # 控制台只显示警告和错误
+    "enable_split_logs": True,          # 启用分离日志（完整日志和警告/错误日志）
 }
 
 # =========================
 # AGI配置
 # =========================
 AGI_CONFIG = {
-    "max_audio_files": 3,
+    "max_audio_files": 5,
     "delay_between_audio": 1,  # 秒
     "timeout_digits": 5000,    # 毫秒
     "enable_verbose": False,   # 控制是否向Asterisk控制台输出verbose信息
@@ -128,16 +130,8 @@ RTP_LOW = 10000
 RTP_HIGH = 10001
 TIMEOUT = 30
 
-CALLER_ID_BASE = "Stress Test Caller"
-CONTEXT = "from-internal"
-CALL_DURATION_TIMEOUT = 30000  # 呼叫尝试超时时间（毫秒）
-
-# 固定端点配置 - 用于压力测试
-FIXED_ENDPOINT = 1102
-
 # 并发呼叫默认配置
 DEFAULT_NUM_CONCURRENT_CALLS = 120
-DEFAULT_CALL_TO_EXT = "1101"
 DEFAULT_MAX_WORKERS = 120
 DEFAULT_MAX_RETRIES = 5  # 最大重试次数
 DEFAULT_RETRY_DELAY = 1.5  # 重试间隔（秒）
